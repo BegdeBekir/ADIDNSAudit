@@ -3,7 +3,8 @@ updates, zones where every user may add records (wildcard / WPAD spoofing over L
 already exist and who owns them, host records that non-admin accounts can repoint, DnsUpdateProxy members (records
 nobody owns), and principals that control the zones themselves.
 
-Read-only LDAP over the DomainDnsZones, ForestDnsZones and legacy System partitions."""
+Read-only LDAP over the DomainDnsZones, ForestDnsZones and legacy System partitions. With --server-config it also reads
+the DNS server's own settings over the remote registry (global query block list, ServerLevelPluginDll)."""
 from __future__ import annotations
 
 import functools
@@ -16,9 +17,13 @@ from . import __version__
 from . import _ad as ad
 from . import _core as core
 from . import _ldap as L
+from . import _rrp as rrp
 from . import _sd as SD
+from . import _smb as smb
 
 DNS_TYPES = {0: "TOMBSTONE", 1: "A", 2: "NS", 5: "CNAME", 6: "SOA", 12: "PTR", 15: "MX", 16: "TXT", 28: "AAAA", 33: "SRV"}
+DNS_PARAMS = r"SYSTEM\CurrentControlSet\Services\DNS\Parameters"
+DEFAULT_BLOCKLIST = ["wpad", "isatap"]
 ALLOW_UPDATE = {0: "none", 1: "non-secure and secure", 2: "secure only"}
 SPECIAL = ("*", "wpad", "isatap")
 WRITE_MASK = SD.GENERIC_ALL | SD.GENERIC_WRITE | SD.WRITE_DAC | SD.WRITE_OWNER | SD.WRITE_PROP
@@ -160,6 +165,67 @@ class Audit:
         self.update_proxy()
         if self.args.dangling:
             self.dangling()
+        if getattr(self.args, "server_config", False):
+            self.server_config()
+
+    # -- DNS server settings over the remote registry --------------------------------------------------------------
+    def server_config(self) -> None:
+        row = {"host": self.host, "kind": "server", "name": self.host, "scope": "registry", "updates": "", "records": "", "detail": ""}
+        self.rows.append(row)
+        cr = L.creds_from_args(self.args)
+        try:
+            c = smb.SMB2(self.host, 445, self.args.timeout)
+            c.negotiate((0x0202, 0x0210, 0x0300, 0x0302, 0x0311))
+            c.login(cr.user, cr.password, cr.domain, cr.nthash)
+            c.enable_signing()
+            reg = rrp.Registry(c)
+        except (OSError, ConnectionError, ValueError, struct.error, smb.SMBError, rrp.rpc.RPCError, rrp.RegError) as e:
+            row["detail"] = "remote registry: %s (usually needs an administrator)" % e
+            return
+        try:
+            cfg = {"enabled": reg.get(DNS_PARAMS, "EnableGlobalQueryBlockList"), "list": reg.get(DNS_PARAMS, "GlobalQueryBlockList"),
+                   "plugin": reg.get(DNS_PARAMS, "ServerLevelPluginDll")}
+        except (OSError, ConnectionError, ValueError, struct.error, smb.SMBError, rrp.rpc.RPCError, rrp.RegError) as e:
+            row["detail"] = "remote registry: %s (usually needs an administrator)" % e
+            return
+        finally:
+            try:
+                reg.close()
+                c.close()
+            except Exception:
+                pass
+        self.server_findings(cfg, row)
+
+    def server_findings(self, cfg: dict, row: dict) -> None:
+        enabled = cfg.get("enabled")
+        blocked = cfg.get("list")
+        if isinstance(blocked, str):
+            blocked = [x for x in blocked.replace(",", " ").split() if x]
+        effective = DEFAULT_BLOCKLIST if blocked is None else [x.lower() for x in blocked]
+        plugin = cfg.get("plugin")
+        row["detail"] = "block list %s: %s; ServerLevelPluginDll: %s" % (
+            "off" if enabled == 0 else "on", ", ".join(effective) or "(empty)", plugin or "not set")
+        if plugin:
+            self.find("adidns-server-plugin-dll", "DNS server loads a plugin DLL: %s" % plugin, "critical",
+                      "ServerLevelPluginDll is set to %s on %s. The DNS service (SYSTEM on a DC) loads this DLL at start — the "
+                      "documented DnsAdmins-to-domain-admin path and a known persistence. Legitimate products almost never use it."
+                      % (plugin, self.host),
+                      "Confirm who set it (event 541 / registry audit); remove the value, restart DNS, and investigate the DLL.",
+                      {"dll": plugin})
+        if enabled == 0:
+            self.find("adidns-blocklist-disabled", "DNS global query block list is disabled", "high",
+                      "EnableGlobalQueryBlockList = 0 on %s: names such as wpad and isatap resolve from any record that exists, so a "
+                      "record added by any user (or a dynamic update) hijacks proxy auto-discovery for the domain." % self.host,
+                      "dnscmd /config /enableglobalqueryblocklist 1, and keep wpad / isatap on the list.", {"blocklist": effective})
+        else:
+            missing = [n for n in DEFAULT_BLOCKLIST if n not in effective]
+            if missing:
+                self.find("adidns-blocklist-incomplete", "DNS global query block list lacks %s" % ", ".join(missing), "medium",
+                          "The block list on %s is %s: %s %s no longer blocked, so a wpad record added by a user or a dynamic "
+                          "update is answered to every client looking for a proxy configuration." % (
+                              self.host, ", ".join(effective) or "empty", " and ".join(missing), "is" if len(missing) == 1 else "are"),
+                          "dnscmd /config /globalqueryblocklist wpad isatap (plus any names you add on purpose).",
+                          {"blocklist": effective, "missing": missing})
 
     def dangling(self) -> None:
         """--dangling: A records whose name matches no computer account and whose address answers on no common port."""
@@ -384,6 +450,8 @@ def parser():
                    "account, and report the ones where nothing answers")
     g.add_argument("--max-dangling", type=int, default=500, help="most records probed with --dangling (default %(default)s)")
     g.add_argument("--alive-timeout", type=float, default=1.0, help="connect timeout per port with --dangling (default %(default)s s)")
+    g.add_argument("--server-config", action="store_true", help="read the DNS server's global query block list and ServerLevelPluginDll "
+                   "over the remote registry (needs remote-registry access, usually an administrator)")
     p.set_defaults(timeout=15.0)
     return p
 

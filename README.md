@@ -26,6 +26,9 @@ Step **50** of the internal network pentest toolkit — see [the full list](#the
 
 | Check | Severity | What it means |
 |---|---|---|
+| `adidns-server-plugin-dll` | critical | --server-config: the DNS server loads a ServerLevelPluginDll (DnsAdmins abuse / persistence) |
+| `adidns-blocklist-disabled` | high | --server-config: EnableGlobalQueryBlockList = 0 (wpad / isatap answered from any record) |
+| `adidns-blocklist-incomplete` | medium | --server-config: the global query block list no longer holds wpad / isatap |
 | `adidns-dangling` | low | --dangling: A records matching no computer account whose address answers on no common port |
 | `adidns-insecure-updates` | high | Zone accepts non-secure dynamic updates |
 | `adidns-special-record-user` | high | Wildcard / WPAD / ISATAP record owned or writable by a non-admin |
@@ -93,6 +96,7 @@ MEDIUM    10.77.0.10:389  DnsUpdateProxy has 1 member(s)
 
 | Option | Meaning |
 |---|---|
+| `--server-config` | read the DNS server's global query block list and ServerLevelPluginDll over the remote registry (needs remote-registry access, usually an administrator) |
 | `--dangling` | active: TCP-probe A records without a computer account (445, 135, 80, 443, 22, 3389; a refusal counts as alive) |
 | `--max-dangling N` | most records probed (default 500) |
 | `--alive-timeout S` | connect timeout per port (default 1 s) |
