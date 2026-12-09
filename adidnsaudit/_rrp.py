@@ -1,5 +1,5 @@
 """MS-RRP (Windows remote registry) over \\PIPE\\winreg: the read-only calls an auditor needs — open HKLM, open a key,
-read a value, close. Nothing is written; keys are opened with KEY_READ."""
+enumerate subkeys, read a value, close. Nothing is written; keys are opened with KEY_READ."""
 from __future__ import annotations
 
 import struct
@@ -11,7 +11,8 @@ KEY_READ = 0x00020019
 MAXIMUM_ALLOWED = 0x02000000
 REG_SZ, REG_EXPAND_SZ, REG_BINARY, REG_DWORD, REG_MULTI_SZ, REG_QWORD = 1, 2, 3, 4, 7, 11
 ERROR_FILE_NOT_FOUND, ERROR_ACCESS_DENIED, ERROR_MORE_DATA = 2, 5, 234
-OP_OPEN_HKLM, OP_CLOSE, OP_OPEN_KEY, OP_QUERY_VALUE = 2, 5, 15, 17
+OP_OPEN_HKLM, OP_CLOSE, OP_ENUM_KEY, OP_OPEN_KEY, OP_QUERY_VALUE = 2, 5, 9, 15, 17
+ERROR_NO_MORE_ITEMS = 259
 
 
 class RegError(Exception):
@@ -77,6 +78,29 @@ def query_value(p, key: bytes, name: str, size: int = 4096):
     raise RegError(ERROR_MORE_DATA, "QueryValue %s" % name)
 
 
+def enum_key(p, key: bytes, index: int, size: int = 512):
+    """Name of the index-th subkey, or None when there are no more (BaseRegEnumKey)."""
+    w = rpc.W().raw(key).u32(index)
+    w.u16(0).u16(size * 2).ptr(True).u32(size).u32(0).u32(0)    # lpNameIn: empty buffer of `size` characters
+    w.ptr(True).u16(0).u16(2).ptr(True).u32(1).u32(0).u32(0)    # lpClassIn: empty, one character
+    w.ptr(False)                                                # lpftLastWriteTime
+    out = p.call(OP_ENUM_KEY, w.bytes())
+    code = struct.unpack_from("<I", out, len(out) - 4)[0]
+    if code == ERROR_NO_MORE_ITEMS:
+        return None
+    if code:
+        raise RegError(code, "EnumKey %d" % index)
+    r = rpc.R(out)
+    r.u16()
+    r.u16()
+    if not r.u32():
+        return ""
+    r.u32()
+    r.u32()
+    n = r.u32()
+    return r.take(n * 2).decode("utf-16-le", "replace").rstrip("\x00")
+
+
 def close(p, key: bytes) -> None:
     try:
         p.call(OP_CLOSE, key)
@@ -97,7 +121,8 @@ def decode(vtype: int, data: bytes):
 
 
 class Registry:
-    """HKLM of a remote host: reg.get(r'SYSTEM\\CurrentControlSet\\Services\\Kdc', 'Value') -> decoded value or None."""
+    """HKLM of a remote host: reg.get(r'SYSTEM\\CurrentControlSet\\Services\\Kdc', 'Value') -> decoded value or None;
+    reg.subkeys(path) -> names of the subkeys."""
 
     def __init__(self, c) -> None:
         self.p = rpc.Pipe(c, "winreg", RRP_UUID, RRP_VER)
@@ -116,6 +141,22 @@ class Registry:
             if e.code == ERROR_FILE_NOT_FOUND:
                 return default
             raise
+
+    def subkeys(self, path: str, limit: int = 2000) -> list:
+        """Names of the subkeys of path ([] when the key does not exist)."""
+        try:
+            k = self.key(path)
+        except RegError as e:
+            if e.code == ERROR_FILE_NOT_FOUND:
+                return []
+            raise
+        out = []
+        for i in range(limit):
+            name = enum_key(self.p, k, i)
+            if name is None:
+                break
+            out.append(name)
+        return out
 
     def close(self) -> None:
         for k in self.keys.values():

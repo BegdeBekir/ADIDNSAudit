@@ -361,6 +361,25 @@ def _minutes(v: int):
     return None if v in (-(1 << 63),) else round(-v / 600000000, 1)
 
 
+def samr_alias_members(p: Pipe, dh: bytes, rid: int) -> list:
+    """SIDs of the members of a local group (alias), e.g. rid 544 in the BUILTIN domain S-1-5-32 = Administrators."""
+    r = p.call(27, dh + struct.pack("<II", 0x0004, rid))        # SamrOpenAlias, ALIAS_LIST_MEMBERS
+    _check(r, "SamrOpenAlias")
+    ah = r[:20]
+    try:
+        r = p.call(33, ah)                                      # SamrGetMembersInAlias
+        _check(r, "SamrGetMembersInAlias")
+        rd = R(r)
+        n, ptr = rd.u32(), rd.u32()
+        if not ptr or not n:
+            return []
+        rd.u32()
+        present = [rd.u32() for _ in range(n)]
+        return [rd.sid() for x in present if x]
+    finally:
+        samr_close(p, ah)
+
+
 def samr_close(p: Pipe, h: bytes) -> None:
     try:
         p.call(1, h)
