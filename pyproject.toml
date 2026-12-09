@@ -1,0 +1,39 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "adidnsaudit"
+version = "1.0.0"
+description = "Read every AD-integrated DNS zone and tell which ones anyone on the wire can write to, where an ordinary user could add the wildcard record that catches every mistyped name, which wildcard / WPAD records already exist and who made them, which host records non-admins can repoint, and whether DHCP servers in DnsUpdateProxy leave records ownerless."
+readme = "README.md"
+requires-python = ">=3.10"
+license = {text = "MIT"}
+authors = [{name = "BegdeBekir"}]
+keywords = ["pentest", "security", "network", "active-directory", "dns", "adidns", "wildcard", "wpad", "dynamic-update", "dnsupdateproxy"]
+classifiers = [
+    "Programming Language :: Python :: 3",
+    "License :: OSI Approved :: MIT License",
+    "Operating System :: OS Independent",
+    "Environment :: Console",
+    "Intended Audience :: Information Technology",
+    "Topic :: Security",
+    "Topic :: System :: Networking",
+]
+dependencies = []
+
+[project.optional-dependencies]
+test = ["pytest>=7"]
+
+[project.urls]
+Homepage = "https://github.com/BegdeBekir/ADIDNSAudit"
+Issues = "https://github.com/BegdeBekir/ADIDNSAudit/issues"
+
+[project.scripts]
+adidnsaudit = "adidnsaudit.cli:main"
+
+[tool.setuptools]
+packages = ["adidnsaudit"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
