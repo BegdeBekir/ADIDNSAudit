@@ -4,6 +4,10 @@
 
 **Read every AD-integrated DNS zone and tell which ones anyone on the wire can write to, where an ordinary user could add the wildcard record that catches every mistyped name, which wildcard / WPAD records already exist and who made them, which host records non-admins can repoint, and whether DHCP servers in DnsUpdateProxy leave records ownerless.**
 
+![ADIDNSAudit — a real run](docs/demo.svg)
+
+<sub>A real run, recorded for this README — where it ran is in the window title and under [Tested against](#tested-against).</sub>
+
 AD-integrated zones are directory objects: `dnsZone` under `CN=MicrosoftDNS` in the DomainDnsZones, ForestDnsZones and
 legacy System partitions, one `dnsNode` per name. Their permissions decide who can change name resolution for the
 whole network. From LDAP, with any domain account:
